@@ -16954,6 +16954,39 @@ def test_run_level_output_retry_override_without_validators():
     assert shared_toolset.max_retries == 10
 
 
+def test_output_tool_failures_do_not_consume_text_path_budget():
+    """Issue repro: https://github.com/pydantic/pydantic-ai/issues/16167.
+
+    Encodes the proposed option-B semantics (tool-output and text-output paths
+    draw from separate budgets): two failed output tool calls must not use up
+    the text path's budget, so a following empty response still gets its retries
+    and the run completes. Currently fails: the two tool failures increment the
+    shared `output_retries_used`, and the empty response raises
+    `Exceeded maximum output retries (2)`.
+    """
+    from pydantic import BaseModel
+
+    class ReproFoo(BaseModel):
+        x: int
+
+    script = ['bad', 'bad', 'empty', 'good']
+    calls: list[str] = []
+
+    def return_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        step = script[len(calls)]
+        calls.append(step)
+        if step == 'bad':
+            return ModelResponse(parts=[ToolCallPart('final_result', {'x': 'nope'})])
+        if step == 'empty':
+            return ModelResponse(parts=[])
+        return ModelResponse(parts=[ToolCallPart('final_result', {'x': 1})])
+
+    agent = Agent(FunctionModel(return_model), output_type=ReproFoo, retries={'output': 2})
+    result = agent.run_sync('hi')
+    assert calls == ['bad', 'bad', 'empty', 'good']
+    assert result.output.x == 1
+
+
 def test_from_spec_preserves_zero_retry_budgets():
     output_call_count = 0
 
